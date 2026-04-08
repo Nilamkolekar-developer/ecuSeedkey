@@ -144,20 +144,233 @@ class ECUCalculateSeedkey {
             numkeybytes = 4;
           }
           break;
-
-        // --- GROUP 6: MISC ---
+        // ---------- GROUP 6: CLPL / IMMOBILIZER ----------
         case SEEDKEYINDEXTYPE.CLPL_SEEDKEY_IMMOBILISER:
           int defKey = 0x1C2D3E4F;
-          int sVal = _bytesToUint32(Uint8List.fromList(seed.reversed.toList()));
-          int xorVal = ((~sVal) & 0xFFFFFFFF) ^ defKey;
-          var bytes = _uint32ToBytes(xorVal);
-          int b1 = bytes[1];
-          bytes[1] = bytes[3];
-          bytes[3] = b1;
-          keyBuffer.setRange(0, 4, bytes);
+          int sImm = _bytesToUint32(Uint8List.fromList(seed.reversed.toList()));
+          int xorVal = ((~sImm) & 0xFFFFFFFF) ^ defKey;
+          Uint8List kBytesImm = _uint32ToBytes(xorVal);
+          // C#: Array.Reverse(key)
+          List<int> reversedK = kBytesImm.reversed.toList();
+          // C#: byte byte1 = key[1]; key[1] = key[3]; key[3] = byte1;
+          int b1 = reversedK[1];
+          reversedK[1] = reversedK[3];
+          reversedK[3] = b1;
+          keyBuffer.setRange(0, 4, reversedK);
           numkeybytes = 4;
           break;
 
+        case SEEDKEYINDEXTYPE.CLPL_SEEDKEY_SPEEDO:
+          Uint8List tempK = Uint8List(4);
+          tempK[1] = seed[1] & 0xAA;
+          tempK[2] = seed[2] & 0x55;
+          tempK[0] = seed[0];
+          tempK[3] = ((seed[3] & 0x55) << 1) | ((seed[3] & 0xAA) >> 1);
+          int n = (seed[0] & 0x03) + 1;
+          int tVal = _bytesToUint32(tempK);
+          int kv1 = (tVal << n) & 0xFFFFFFFF;
+          int overflow = (tVal >> (32 - n)) & 0xFFFFFFFF;
+          kv1 |= overflow;
+          keyBuffer.setRange(0, 4, _uint32ToBytes(kv1).reversed.toList());
+          numkeybytes = 4;
+          break;
+
+        // ---------- GROUP 7: VECV ----------
+        case SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_ADVANTEK_BS6_01:
+        case SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_EV_01:
+          String clearT = byteArrayToHexString(seed).toLowerCase();
+          String secK =
+              (seedkeyindex ==
+                  SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_ADVANTEK_BS6_01)
+              ? "VECVaT3867B3b480"
+              : "KEYDIAGTATA4EV05";
+          if (seedkeyindex == SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_EV_01) {
+            clearT = "4d55282d3f463a4559314e17" + clearT;
+          }
+          final encBytes = encrypt(
+            clearT,
+            secK,
+            "STRING",
+            "00000000000000000000000000000000",
+          );
+          if (seedkeyindex ==
+              SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_ADVANTEK_BS6_01) {
+            keyBuffer.setRange(0, 16, encBytes.sublist(0, 16));
+            numkeybytes = 16;
+          } else {
+            keyBuffer.setRange(0, 4, encBytes.sublist(12, 16));
+            numkeybytes = 4;
+          }
+          break;
+
+        case SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_BOSCH_BS6_01:
+          // 1. Create a 2-byte array for the seed (Equivalent to: new byte[2])
+          Uint8List seedBytes = Uint8List(2);
+
+          // 2. Safely copy from the incoming seed
+          int bytesToCopy = seed.length < 2 ? seed.length : 2;
+          seedBytes.setRange(0, bytesToCopy, seed.sublist(0, bytesToCopy));
+
+          // 3. Calculate the 2-byte key
+          Uint8List keyArray = calculateSeedForVECV01(seedBytes);
+
+          // 4. Fill the 32-byte buffer with zeros initially
+          keyBuffer.fillRange(0, 32, 0);
+
+          // 5. Safe copy: Match the C# Array.Copy(keyArray, 0, key, 0, 2)
+          // We use keyArray.length to ensure we don't exceed the source size
+          if (keyArray.isNotEmpty) {
+            int keyCopyLen = keyArray.length < 2 ? keyArray.length : 2;
+            keyBuffer.setRange(0, keyCopyLen, keyArray.sublist(0, keyCopyLen));
+          }
+
+          // 6. Set numkeybytes to 8 (Padding is handled by the zeros in the buffer)
+          numkeybytes = 8;
+          break;
+
+        case SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_DELPHI_BS6_01:
+          // 1. Safety check
+          if (seed.length < 4) {
+            numkeybytes = 0;
+            break;
+          }
+
+          // 2. Extract seed bytes
+          Uint8List seedBytes2 = seed.sublist(2, 4);
+
+          // 3. Calculate key
+          Uint8List keyArray2 = calculateSeedForVECV01(seedBytes2);
+
+          // 4. Update the existing keyBuffer
+          // Since you return keyBuffer at the end, write directly to it.
+          keyBuffer.fillRange(0, 32, 0); // Clear previous data
+
+          if (keyArray2.length >= 2) {
+            // This places the 2-byte result into index 2 and 3 of the buffer
+            keyBuffer.setRange(2, 4, keyArray2.sublist(0, 2));
+          }
+
+          numkeybytes = 4;
+          break;
+
+        case SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_01:
+          // 1. Calculate the 2-byte key from the provided seed
+          Uint8List keyArrayV1 = calculateSeedForVECV01(seed);
+
+          // 2. Ensure the buffer is clean (optional but good practice)
+          keyBuffer.fillRange(0, 32, 0);
+
+          // 3. Copy the calculated key into the beginning of the keyBuffer
+          // C# equivalent: Array.Copy(keyArrayV1, 0, key, 0, 2)
+          if (keyArrayV1.length >= 2) {
+            keyBuffer.setRange(0, 2, keyArrayV1.sublist(0, 2));
+          } else {
+            // If the calculation returns less than 2 bytes, copy what is available
+            keyBuffer.setRange(0, keyArrayV1.length, keyArrayV1);
+          }
+
+          // 4. Set the number of bytes to 2
+          numkeybytes = 2;
+          break;
+        case SEEDKEYINDEXTYPE.SEEDKEY_AMT_BS46_EXTD:
+          // 1. Calculate the 8-byte key using the extended algorithm identifier
+          // Note: Standardizing to camelCase for the Dart method name
+          List<int> amtKeyExt = calculateSeedForAMTBS46(
+            seed,
+            "SEEDKEY_AMT_BS46_EXTD",
+          );
+
+          // 2. Reset the 32-byte buffer
+          keyBuffer.fillRange(0, 32, 0);
+
+          // 3. Copy the 8-byte result into the buffer
+          if (amtKeyExt.length >= 8) {
+            keyBuffer.setRange(0, 8, amtKeyExt.sublist(0, 8));
+          } else {
+            // Safety check in case the calculation returns a shorter array
+            keyBuffer.setRange(0, amtKeyExt.length, amtKeyExt);
+          }
+
+          // 4. Update the byte count for the final return sublist
+          numkeybytes = 8;
+          break;
+        case SEEDKEYINDEXTYPE.SEEDKEY_AMT_BS46_PROG:
+          // 1. Call the calculation function with the seed and the algorithm identifier
+          // Assumes CalculateSeedForAMT_BS46 returns a Uint8List
+          List<int> amtKey = calculateSeedForAMTBS46(
+            seed,
+            "SEEDKEY_AMT_BS46_PROG",
+          );
+
+          // 2. Clear the buffer to ensure no legacy data remains
+          keyBuffer.fillRange(0, 32, 0);
+
+          // 3. Copy the result into keyBuffer (8 bytes)
+          // setRange(targetStart, targetEnd, source)
+          if (amtKey.length >= 8) {
+            keyBuffer.setRange(0, 8, amtKey.sublist(0, 8));
+          } else {
+            // Safety fallback: copy whatever length was actually returned
+            keyBuffer.setRange(0, amtKey.length, amtKey);
+          }
+
+          // 4. Set the output length
+          numkeybytes = 8;
+          break;
+        case SEEDKEYINDEXTYPE.SEEDKEYALGO_VECV_AMT_BS6_01:
+          // 1. Calculate the 8-byte key using the EXTD string as the secondary parameter
+          // We use camelCase for the Dart method call
+          List<int> amtKeyVECV = calculateSeedForAMTBS46(
+            seed,
+            "SEEDKEY_AMT_BS46_EXTD",
+          );
+
+          // 2. Clear the 32-byte buffer to prevent data leakage from previous switch cases
+          keyBuffer.fillRange(0, 32, 0);
+
+          // 3. Copy the 8-byte result into the keyBuffer
+          // setRange(targetStart, targetEnd, source)
+          if (amtKeyVECV.length >= 8) {
+            keyBuffer.setRange(0, 8, amtKeyVECV.sublist(0, 8));
+          } else {
+            // Safety check: copy only what was returned if it's less than 8 bytes
+            keyBuffer.setRange(0, amtKeyVECV.length, amtKeyVECV);
+          }
+
+          // 4. Set the byte count so the final sublist(0, numkeybytes) returns 8 bytes
+          numkeybytes = 8;
+          break;
+
+        case SEEDKEYINDEXTYPE.ESC_07:
+          // 1. Calculate the key using the seed and the "ESC" identifier
+          // Assumes seedKeyForAMTBS4 returns a Uint8List (byte array)
+          List<int> escKey = seedKeyForAMTBS4(seed, "ESC");
+
+          // 2. Reset the 32-byte buffer to ensure a clean slate
+          keyBuffer.fillRange(0, 32, 0);
+
+          // 3. Copy the result into the keyBuffer (targeting 4 bytes)
+          // We use Math.min logic to prevent RangeErrors if escKey is shorter than 4
+          int copyLength = escKey.length < 4 ? escKey.length : 4;
+          keyBuffer.setRange(0, copyLength, escKey.sublist(0, copyLength));
+
+          // 4. Set the byte count to 4 for the final return
+          numkeybytes = 4;
+          break;
+        case SEEDKEYINDEXTYPE.EBS_01:
+          // 1. Calculate the key using the seed and the "EBS" algorithm identifier
+          List<int> ebsKey = seedKeyForAMTBS4(seed, "EBS");
+
+          // 2. Reset the 32-byte buffer
+          keyBuffer.fillRange(0, 32, 0);
+
+          // 3. Copy the result into the keyBuffer (targeting 4 bytes)
+          int copyLenEbs = ebsKey.length < 4 ? ebsKey.length : 4;
+          keyBuffer.setRange(0, copyLenEbs, ebsKey.sublist(0, copyLenEbs));
+
+          // 4. Set the final byte count
+          numkeybytes = 4;
+          break;
         case SEEDKEYINDEXTYPE.SEEDKEYALGO_ADVANTEK_KESENS:
           Uint8List cal = Uint8List(4);
           List<int> xor = [0xD3, 0x52, 0x23, 0x31];
@@ -182,8 +395,6 @@ class ECUCalculateSeedkey {
       return {"status": -1, "numKeyBytes": 0, "key": Uint8List(0)};
     }
   }
-
-  // --- Helper Methods ---
 
   int _bytesToUint32(Uint8List bytes) {
     return ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) &
@@ -677,35 +888,44 @@ List<int> generateKeyForMonalisa(int seed, int mask) {
   return key;
 }
 
-List<int> calculateSeedForVECV01(List<int> seedArray) {
+Uint8List calculateSeedForVECV01(Uint8List seedArray) {
   try {
-    int P = 2869;
-    int Q = 52143;
-    int R = 3740;
-    int S = 42301;
+    const int P = 2869;
+    const int Q = 52143;
+    const int R = 3740;
+    const int S = 42301;
 
-    int NX, LX;
-    // Convert seed array to hex string then to integer
-    String seedHex = seedArray
+    // Convert seed array to hex then parse (matching C# ByteArrayToString)
+    String hex = seedArray
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
         .join();
-    int MX = int.parse(seedHex, radix: 16);
+    int mx = int.parse(hex, radix: 16) & 0xFFFF; // Ensure 16-bit initial value
 
-    // 50 iterations
     for (int i = 1; i <= 50; i++) {
-      NX = ((P * MX - Q) & 0xFFFF);
-      MX = (NX ^ S) & 0xFFFF;
+      // NX = (UInt16)(P * (int)MX - Q);
+      int nx = (P * mx - Q) & 0xFFFF;
+      // MX = (UInt16)(NX ^ S);
+      mx = (nx ^ S) & 0xFFFF;
+      // MX = (UInt16)(MX % 65536); -> Redundant due to & 0xFFFF
     }
 
-    LX = (65536 - MX) & 0xFFFF;
-    int key = ((LX ^ S) + R) & 0xFFFF;
+    // LX = (UInt16)(65536 - MX);
+    int lx = (65536 - mx) & 0xFFFF;
 
-    // Convert to 2-byte array (big endian)
-    List<int> keyArray = [(key >> 8) & 0xFF, key & 0xFF];
+    // key = (UInt16)(LX ^ S);
+    int key = (lx ^ S) & 0xFFFF;
+    // key = (UInt16)(key + R);
+    key = (key + R) & 0xFFFF;
+
+    // BitConverter.GetBytes + Array.Reverse (Big Endian)
+    Uint8List keyArray = Uint8List(2);
+    keyArray[0] = (key >> 8) & 0xFF;
+    keyArray[1] = key & 0xFF;
 
     return keyArray;
   } catch (e) {
-    return [];
+    // Return a 2-byte zero array instead of empty list to prevent RangeError
+    return Uint8List(2);
   }
 }
 
@@ -818,270 +1038,3 @@ int rotateLeft(int rotateVal, int rotateBy) {
 String stringReverse(String s) {
   return s.split('').reversed.join('');
 }
-
- 
-
-// import 'dart:typed_data';
-// import 'package:ap_diagnostic/enum/seedkeyIndexType.dart';
-// import 'package:ecu_seedkey/security_access_unblocker.dart';
-// import 'package:pointycastle/export.dart';
-
-// class ECUCalculateSeedkey {
-//   /// Main calculation method.
-//   /// Returns a Map containing 'status', 'numKeyBytes', and 'key'.
-//   Map<String, dynamic> calculateSeedKey(
-//     SEEDKEYINDEXTYPE seedkeyindex,
-//     int numseedbytes,
-//     Uint8List seed,
-//   ) {
-//     try {
-//       Uint8List keyBuffer = Uint8List(32);
-//       int numkeybytes = 0;
-
-//       switch (seedkeyindex) {
-//         // --- GROUP 1: HASH BASED (RIPEMD160) ---
-//         case SEEDKEYINDEXTYPE.SIMPSON_MDCS162_SECURITY:
-//         case SEEDKEYINDEXTYPE.SIMPSON_MD1CC878_SECURITY:
-//         case SEEDKEYINDEXTYPE.RE_SEEDKEY_EPM44:
-//         case SEEDKEYINDEXTYPE.BAJAJ_EMS_SECURITY:
-//         case SEEDKEYINDEXTYPE.BAJAJ_M17_SECURITY:
-//         case SEEDKEYINDEXTYPE.KOEL_AUTO_BS4:
-//         case SEEDKEYINDEXTYPE.Sanitas_BOSCH_BS6_PROD:
-//         case SEEDKEYINDEXTYPE.KOEL_CPCB4_MID_HP_ECU:
-//         case SEEDKEYINDEXTYPE.KOEL_CPCB4_HIGH_HP_ECU:
-//         case SEEDKEYINDEXTYPE.KOEL_CPCB4_LOW_HP_ECU:
-//         case SEEDKEYINDEXTYPE.KOEL_BOSCH_BS6:
-//         case SEEDKEYINDEXTYPE.SML_BOSCH_BS6_PROD:
-//         case SEEDKEYINDEXTYPE.FLASH_KOEL_BOSCH_F6_CPCB4:
-//         case SEEDKEYINDEXTYPE.GREAVES_LIGIER_BOSCH_PV:
-//         case SEEDKEYINDEXTYPE.GREAVES_POWER_BOSCH_CPCB4:
-//         case SEEDKEYINDEXTYPE.TATA_CPCB4_SEC:
-//           final hashed = getHash(seed, seedkeyindex.name);
-//           keyBuffer.setRange(0, 8, hashed.sublist(0, 8));
-//           numkeybytes = 8;
-//           break;
-
-//         // --- GROUP 2: DELPHI / DASHBOARD ---
-//         case SEEDKEYINDEXTYPE.GREAVES_LIGIER_DELPHI:
-//           final reversedSeed = Uint8List.fromList(seed.reversed.toList());
-//           final seedVal = _bytesToUint32(reversedSeed);
-//           final keyVal = SecurityAccessUnlocker().computeUnlockKey(seedVal);
-//           final kBytes = _uint32ToBytes(keyVal);
-//           keyBuffer.setRange(0, 4, kBytes.reversed.toList());
-//           numkeybytes = 4;
-//           break;
-
-//         case SEEDKEYINDEXTYPE.GREAVES_LIGIER_DASHBOARD:
-//           final reversedSeed = Uint8List.fromList(seed.reversed.toList());
-//           final seedVal = _bytesToUint32(reversedSeed);
-//           final keyVal = getDashboardKey(seedVal, 133);
-//           final kBytes = _uint32ToBytes(keyVal);
-//           keyBuffer.setRange(0, 4, kBytes.reversed.toList());
-//           numkeybytes = 4;
-//           break;
-
-//         // --- GROUP 3: AES BASED ---
-//         case SEEDKEYINDEXTYPE.GREAVES_LIGIER_ADM:
-//         case SEEDKEYINDEXTYPE.SEEDKEY_DCU_BS6_PROG:
-//           final privKey = Uint8List.fromList(List.generate(16, (i) => i));
-//           final iv = Uint8List(16);
-//           final encrypted = calculateKeyUsingAes128(seed, privKey, iv);
-//           keyBuffer.setRange(0, encrypted.length, encrypted);
-//           numkeybytes = encrypted.length;
-//           break;
-
-//         // --- GROUP 4: ROYAL ENFIELD (RE) ---
-//         case SEEDKEYINDEXTYPE.RE_SEEDKEY:
-//         case SEEDKEYINDEXTYPE.RE_SEEDKEY_M4C:
-//           final sVal = _bytesToUint32(Uint8List.fromList(seed.reversed.toList()));
-//           final reKey = getREKey(sVal, 0x3DFA2EAE7835BC4F);
-//           if (reKey != null) {
-//             keyBuffer.setRange(0, 4, reKey);
-//             numkeybytes = 4;
-//           }
-//           break;
-
-//         case SEEDKEYINDEXTYPE.RE_SEEDKEY_M4A:
-//           final sVal = _bytesToUint32(Uint8List.fromList(seed.reversed.toList()));
-//           if (sVal == 0xFFFFFFFF) {
-//             keyBuffer.setRange(0, 4, [0xFF, 0xFF, 0xFF, 0xFF]);
-//           } else {
-//             final reKey = getREKey(sVal, 0xD5785A2DB93831AD);
-//             if (reKey != null) keyBuffer.setRange(0, 4, reKey);
-//           }
-//           numkeybytes = 4;
-//           break;
-
-//         case SEEDKEYINDEXTYPE.RE_SEEDKEY_MONNALISA:
-//         case SEEDKEYINDEXTYPE.CLPL_SEEDKEY_MONNALISA:
-//           final sVal = _bytesToUint32(Uint8List.fromList(seed.reversed.toList()));
-//           final mask = (seedkeyindex == SEEDKEYINDEXTYPE.RE_SEEDKEY_MONNALISA) ? 0x8A4B7251 : 0x96805B56;
-//           final mKey = generateKeyForMonalisa(sVal, mask);
-//           keyBuffer.setRange(0, 4, mKey);
-//           numkeybytes = 4;
-//           break;
-
-//         // --- GROUP 5: BOSCH BS6 PROD ---
-//         case SEEDKEYINDEXTYPE.GREAVES_BOSCH_BS6_PROD:
-//           if (numseedbytes == 4) {
-//             int longseed = ((seed[0] << 24) | (seed[1] << 16) | (seed[2] << 8) | seed[3]) & 0xFFFFFFFF;
-//             int mask2 = 0xEDC17789;
-//             int numshift = (longseed & 0x000F0000) >> 16;
-//             int dir = (longseed & 0x00000008) >> 3;
-
-//             for (int ct = 0; ct < numshift; ct++) {
-//               if ((longseed & 0x00000007) != 5) {
-//                 if (dir != 0x00) {
-//                   longseed = ((longseed >> 1) & 0x7FFFFFFF) | ((longseed << 31) & 0xFFFFFFFF);
-//                 } else {
-//                   longseed = ((longseed << 1) & 0xFFFFFFFF) | ((longseed >> 31) & 0x00000001);
-//                 }
-//               } else {
-//                 break;
-//               }
-//             }
-//             int dKeyU32 = (longseed ^ mask2) & 0xFFFFFFFF;
-//             for (int i = 3; i >= 0; i--) {
-//               keyBuffer[i] = dKeyU32 & 0xFF;
-//               dKeyU32 >>= 8;
-//             }
-//             numkeybytes = 4;
-//           }
-//           break;
-
-//         // --- GROUP 6: MISC ---
-//         case SEEDKEYINDEXTYPE.CLPL_SEEDKEY_IMMOBILISER:
-//           int defKey = 0x1C2D3E4F;
-//           int sVal = _bytesToUint32(Uint8List.fromList(seed.reversed.toList()));
-//           int xorVal = ((~sVal) & 0xFFFFFFFF) ^ defKey;
-//           var bytes = _uint32ToBytes(xorVal);
-//           int b1 = bytes[1];
-//           bytes[1] = bytes[3];
-//           bytes[3] = b1;
-//           keyBuffer.setRange(0, 4, bytes);
-//           numkeybytes = 4;
-//           break;
-
-//         case SEEDKEYINDEXTYPE.SEEDKEYALGO_ADVANTEK_KESENS:
-//           Uint8List cal = Uint8List(4);
-//           List<int> xor = [0xD3, 0x52, 0x23, 0x31];
-//           for (int i = 0; i < 4; i++) cal[i] = seed[i] ^ xor[i];
-//           keyBuffer[0] = (((cal[1] & 0x7F) << 2) | (cal[2] >> 4)) & 0xFF;
-//           keyBuffer[1] = (((cal[0] & 0xEC) >> 2) | (cal[1] & 0x7E)) & 0xFF;
-//           keyBuffer[2] = (((cal[3] & 0xF0) >> 4) | (cal[0] & 0x2C)) & 0xFF;
-//           keyBuffer[3] = (((cal[2] & 0x0F) << 4) | (cal[3] & 0x7D)) & 0xFF;
-//           numkeybytes = 4;
-//           break;
-
-//         default:
-//           break;
-//       }
-
-//       return {
-//         "status": 0,
-//         "numKeyBytes": numkeybytes,
-//         "key": keyBuffer.sublist(0, numkeybytes),
-//       };
-//     } catch (e) {
-//       return {"status": -1, "numKeyBytes": 0, "key": Uint8List(0)};
-//     }
-//   }
-
-//   // --- CRYPTO & ARITHMETIC HELPERS ---
-
-//   Uint8List getHash(Uint8List seed, String seedkey) {
-//     Uint8List sSeed = Uint8List(16);
-//     if (seedkey.contains("BAJAJ_EMS")) {
-//       sSeed = _hexStringToUint8List("01AC6BD69ECDF74CBC172AB7F9D3CEA7");
-//     } else {
-//       sSeed = _hexStringToUint8List("F61A207E7331B90B029C0DF626B12161");
-//     }
-//     final combined = Uint8List.fromList([...sSeed, ...seed]);
-//     return RIPEMD160Digest().process(combined);
-//   }
-
-//   Uint8List calculateKeyUsingAes128(Uint8List data, Uint8List key, Uint8List iv) {
-//     final cipher = CBCBlockCipher(AESEngine())
-//       ..init(true, ParametersWithIV(KeyParameter(key), iv));
-//     Uint8List out = Uint8List(data.length);
-//     for (int i = 0; i < data.length; i += 16) {
-//       cipher.processBlock(data, i, out, i);
-//     }
-//     return out;
-//   }
-
-//   int getDashboardKey(int seed, int mask) {
-//     seed &= 0xFFFFFFFF;
-//     if (seed < 858953459) return ((seed % 5) * seed + mask % 7) & 0xFFFFFFFF;
-//     if (seed <= 1715986918) return ((seed % 3) * seed + mask % 17) & 0xFFFFFFFF;
-//     return (seed + (seed % (mask + 11))) & 0xFFFFFFFF;
-//   }
-
-//   Uint8List calculateKeyForABS(Uint8List actualSeed) {
-//     int delta = 0x9E3779B9, sum = 0, rounds = 32;
-//     List<int> k = [0xB5A01EF2, 0x53ACD2F9, 0x2340E321, 0x63F9DB10];
-//     int v0 = _bytesToUint32(Uint8List.fromList(actualSeed.reversed.toList()));
-//     int v1 = 0x544F4D49;
-//     while (rounds-- > 0) {
-//       sum = (sum + delta) & 0xFFFFFFFF;
-//       v0 = (v0 + (((v1 << 4) + k[0]) ^ (v1 + sum) ^ ((v1 >> 5) + k[1]))) & 0xFFFFFFFF;
-//       v1 = (v1 + (((v0 << 4) + k[2]) ^ (v0 + sum) ^ ((v0 >> 5) + k[3]))) & 0xFFFFFFFF;
-//     }
-//     return _uint32ToBytes(v0);
-//   }
-
-//   Uint8List generateKeyForMonalisa(int seed, int mask) {
-//     int rotL8(int v, int c) => ((v << c) | (v >> (8 - c))) & 0xFF;
-//     int b1 = rotL8((seed >> 16) & 0xFF, mask & 0x07) ^ ((mask >> 24) & 0xFF);
-//     int b2 = rotL8(seed & 0xFF, (mask >> 24) & 0x07) ^ ((seed >> 16) & 0xFF);
-//     return Uint8List.fromList([b1, b2, 0x00, 0x00]);
-//   }
-
-//   Uint8List? getREKey(int s, int ek) {
-//     try {
-//       int sUint32 = s & 0xFFFFFFFF;
-//       int revS = int.parse(sUint32.toRadixString(2).padLeft(32, '0').split('').reversed.join(), radix: 2);
-//       int notEK = ~ek;
-//       int rotL14S = ((sUint32 << 14) | (sUint32 >> 18)) & 0xFFFFFFFF;
-//       int revEK = int.parse(ek.toRadixString(2).padLeft(64, '0').split('').reversed.join(), radix: 2);
-//       int notS = (~sUint32) & 0xFFFFFFFF;
-//       int rotL31EK = ((ek << 31) | (ek >> 33));
-//       int notRotL13EK = ~((ek << 13) | (ek >> 51));
-//       int rotR10S = ((sUint32 >> 10) | (sUint32 << 22)) & 0xFFFFFFFF;
-//       int revRotR10S = int.parse(rotR10S.toRadixString(2).padLeft(32, '0').split('').reversed.join(), radix: 2);
-
-//       String b = sUint32.toRadixString(16).padLeft(8, '0').toUpperCase() +
-//           ek.toRadixString(16).padLeft(16, '0').toUpperCase() +
-//           revS.toRadixString(16).padLeft(8, '0').toUpperCase() +
-//           (notEK & 0xFFFFFFFFFFFFFFFF).toRadixString(16).padLeft(16, '0').toUpperCase() +
-//           rotL14S.toRadixString(16).padLeft(8, '0').toUpperCase() +
-//           revEK.toRadixString(16).padLeft(16, '0').toUpperCase() +
-//           notS.toRadixString(16).padLeft(8, '0').toUpperCase() +
-//           rotL31EK.toRadixString(16).padLeft(16, '0').toUpperCase() +
-//           sUint32.toRadixString(16).padLeft(8, '0').toUpperCase() +
-//           (notRotL13EK & 0xFFFFFFFFFFFFFFFF).toRadixString(16).padLeft(16, '0').toUpperCase() +
-//           revRotR10S.toRadixString(16).padLeft(8, '0').toUpperCase();
-
-//       Uint8List bArray = _hexStringToUint8List(b);
-//       Uint8List d = RIPEMD160Digest().process(Uint8List.fromList(bArray.reversed.toList()));
-//       String dBin = d.reversed.map((b) => b.toRadixString(2).padLeft(8, '0')).join('').split('').reversed.join('');
-
-//       List<int> pos = [19, 74, 59, 78, 0, 26, 89, 77, 144, 107, 47, 134, 61, 88, 58, 135, 121, 95, 29, 158, 81, 54, 70, 115, 46, 3, 44, 123, 39, 157, 30, 90];
-//       String keyStr = pos.map((p) => dBin[p]).join('').split('').reversed.join('');
-//       return _uint32ToBytes(int.parse(keyStr, radix: 2));
-//     } catch (e) {
-//       return null;
-//     }
-//   }
-
-//   // --- UTILS ---
-
-//   int _bytesToUint32(Uint8List b) => ByteData.sublistView(b).getUint32(0, Endian.big);
-//   Uint8List _uint32ToBytes(int v) => Uint8List(4)..buffer.asByteData().setUint32(0, v, Endian.big);
-
-//   Uint8List _hexStringToUint8List(String hex) {
-//     hex = hex.replaceAll(' ', '');
-//     if (hex.length % 2 != 0) hex = '0$hex';
-//     return Uint8List.fromList(List.generate(hex.length ~/ 2, (i) => int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16)));
-//   }
-// }
